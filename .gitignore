@@ -1,0 +1,17 @@
+# секреты и пользовательские данные: НЕ выкладывать
+.env
+bot/.env
+*.db
+*.db-wal
+*.db-shm
+*.db.bak*
+backups/
+*.log
+*.log.*
+state.pickle
+__pycache__/
+*.pyc
+
+# архив старых версий и временные файлы
+archive/
+~$*

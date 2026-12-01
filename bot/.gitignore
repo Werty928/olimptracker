@@ -1,0 +1,9 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+*.db.bak*
+*.log
+*.log.*
+state.pickle
+__pycache__/
