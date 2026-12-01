@@ -1,7 +1,3 @@
-"""Работа бота с базой: запросы, начисление очков, админы, поддержка.
-
-Telegram здесь не используется, поэтому модуль можно проверять без бота.
-"""
 import math
 import re
 import sqlite3
@@ -12,20 +8,19 @@ import migrate
 
 DB_DIR = Path(__file__).resolve().parent.parent / 'db'
 
-MAX_SCORE_LIMIT = 100_000      # больше максимального балла не бывает: защита от «1e400»
+MAX_SCORE_LIMIT = 100_000
 TICKET_MAX_LEN = 2000
 TICKETS_PER_HOUR = 3
 TICKETS_OPEN_MAX = 5
 
 
 class UserError(Exception):
-    """Ошибка ввода, текст которой можно показать пользователю."""
+    pass
 
 
 def connect(path):
-    """Открывает базу. Новую создаёт из schema.sql и seed_msu.sql, старую обновляет миграциями."""
     new = not Path(path).exists()
-    con = sqlite3.connect(path, timeout=10)  # ждать до 10 с, если базу держит другой процесс
+    con = sqlite3.connect(path, timeout=10)
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA foreign_keys = ON')
     if new:
@@ -34,18 +29,11 @@ def connect(path):
         con.execute(f'PRAGMA user_version = {migrate.LATEST}')
     else:
         migrate.migrate(con)
-    con.execute('PRAGMA journal_mode = WAL')  # чтение не блокирует запись
+    con.execute('PRAGMA journal_mode = WAL')
     return con
 
 
-# ---- Пользователи и админы ---------------------------------------------------------------------
-
 def ensure_user(con, chat_id, username=None, first_name=None):
-    """Возвращает id пользователя, создавая его при первом обращении.
-
-    Заодно запоминает время активности, имя и снимает пометку «заблокировал бота»: раз пишет, значит
-    не заблокировал.
-    """
     row = con.execute("""
         INSERT INTO users (chat_id, username, first_name, last_seen) VALUES (?, ?, ?, datetime('now'))
         ON CONFLICT (chat_id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name,
@@ -66,7 +54,6 @@ def is_admin(con, user_id):
 
 
 def sync_owners(con, chat_ids):
-    """Владельцы из ADMIN_CHAT_IDS всегда админы. Пользователь создаётся, если ещё не писал боту."""
     for cid in chat_ids:
         con.execute('INSERT OR IGNORE INTO users (chat_id) VALUES (?)', (cid,))
         con.execute('UPDATE users SET is_admin = 1 WHERE chat_id = ?', (cid,))
@@ -87,10 +74,6 @@ def display_name(u):
 
 
 def find_user(con, ref):
-    """Пользователь по @username или числовому ID Telegram.
-
-    По ID пользователь создаётся, даже если ещё не писал боту: в личке ID пользователя и чата совпадают.
-    """
     ref = ref.strip()
     if re.fullmatch(r'\d{1,15}', ref):
         return remember_user(con, int(ref))
@@ -105,10 +88,6 @@ def find_user(con, ref):
 
 
 def remember_user(con, chat_id, username=None, first_name=None):
-    """Запоминает пользователя, о котором бот узнал не от него самого (админ выбрал его кнопкой).
-
-    last_seen не трогаем: сам пользователь боту ещё может и не писать.
-    """
     con.execute('INSERT OR IGNORE INTO users (chat_id) VALUES (?)', (chat_id,))
     con.execute('UPDATE users SET username = coalesce(?, username), first_name = coalesce(?, first_name) '
                 'WHERE chat_id = ?', (username, first_name, chat_id))
@@ -117,7 +96,6 @@ def remember_user(con, chat_id, username=None, first_name=None):
 
 
 def grant_admin(con, chat_id):
-    """Назначает админа. Возвращает (пользователь, был_ли_уже_админом)."""
     row = remember_user(con, chat_id)
     con.execute('UPDATE users SET is_admin = 1 WHERE id = ?', (row['id'],))
     con.commit()
@@ -136,7 +114,6 @@ def revoke_admin(con, user_id, owners):
 
 
 def mark_blocked(con, chat_id):
-    """Бот не может писать пользователю (заблокировал бота или ни разу не открывал его)."""
     con.execute('UPDATE users SET blocked = 1 WHERE chat_id = ?', (chat_id,))
     con.commit()
 
@@ -156,10 +133,7 @@ def set_notify(con, user_id, on):
     con.commit()
 
 
-# ---- Этапы и записи -----------------------------------------------------------------------------
-
 def stage_state(s, today):
-    """'passed' — этап прошёл, 'reg_closed' — регистрация закрыта, 'open' — всё впереди."""
     t = today.isoformat()
     last = s['end_date'] or s['start_date']
     if last and last < t:
@@ -170,7 +144,6 @@ def stage_state(s, today):
 
 
 def target_stage(stages, today):
-    """Этап, на который сейчас имеет смысл записаться: первый, который ещё не прошёл."""
     for s in stages:
         if stage_state(s, today) != 'passed':
             return s
@@ -245,12 +218,6 @@ def goal_points(goal_percent):
 
 
 def record_result(con, user_id, uo_id, score, max_score=None):
-    """Сохраняет результат и начисляет очки. Возвращает список (событие, очки).
-
-    Если настоящий максимум этапа известен (max_score_final = 1), считаем от него, а max_score
-    участника игнорируем. Если максимум уточняется, участник называет свой; он сохраняется только
-    в его записи, общий максимум этапа участники не меняют.
-    """
     row = _own(con, user_id, uo_id)
     if row['status'] != 'registered':
         raise UserError('Результат по этой записи уже введён или этап пропущен.')
@@ -274,7 +241,7 @@ def record_result(con, user_id, uo_id, score, max_score=None):
     goal = row['goal_percent']
     if goal is not None and score * 100.0 / top >= goal:
         awarded.append(('goal_achieved', goal_points(goal)))
-    with con:  # одна транзакция: результат и очки сохраняются вместе
+    with con:
         con.execute("UPDATE user_olympiads SET status = 'written', score = ?, max_score = ? WHERE id = ?",
                     (score, own_max, uo_id))
         for event, pts in awarded:
@@ -284,7 +251,6 @@ def record_result(con, user_id, uo_id, score, max_score=None):
 
 
 def mark_advanced(con, user_id, uo_id):
-    """Отмечает выход в следующий этап, начисляет +20 и записывает на следующий этап."""
     row = _own(con, user_id, uo_id)
     if row['status'] != 'written':
         raise UserError('Сначала введите результат.')
@@ -302,7 +268,6 @@ def mark_advanced(con, user_id, uo_id):
 
 
 def stats(con, user_id):
-    """Сводка для личного кабинета."""
     r = con.execute("""
         SELECT count(*) AS total,
                sum(status = 'written') AS written,
@@ -330,17 +295,11 @@ _ENTRY_SQL = """
 
 
 def my_entries(con, user_id):
-    """Записи пользователя: ближайшие по дате первыми, без даты в конце."""
     return con.execute(_ENTRY_SQL + """
         ORDER BY coalesce(s.start_date, s.reg_end, '9999-12-31'), uo.id""", (user_id,)).fetchall()
 
 
 def upcoming(con, user_id, today, limit=3):
-    """Ближайшие сроки по записям, которые ещё ждут олимпиады.
-
-    Для каждой записи берётся первый срок, который не прошёл: конец регистрации, затем день
-    олимпиады. Возвращает [(дата, 'reg' | 'start', запись)], самые ранние первыми.
-    """
     t = today.isoformat()
     out = []
     for e in my_entries(con, user_id):
@@ -367,7 +326,6 @@ def entries_for_olympiad(con, user_id, olympiad_id):
 
 
 def unregister(con, user_id, uo_id):
-    """Отписка. Возможна, пока результат не введён: за результат уже начислены очки."""
     row = _own(con, user_id, uo_id)
     if row['status'] != 'registered':
         raise UserError('Отписаться нельзя: результат уже введён или этап пропущен.')
@@ -380,10 +338,7 @@ def log_search(con, user_id, dim, label):
     con.commit()
 
 
-# ---- Поддержка ----------------------------------------------------------------------------------
-
 def check_ticket_quota(con, user_id):
-    """Не больше TICKETS_PER_HOUR заявок в час и TICKETS_OPEN_MAX без ответа: админов не завалить."""
     recent = con.execute("""SELECT count(*) FROM tickets WHERE user_id = ?
                             AND created_at >= datetime('now', '-1 hour')""", (user_id,)).fetchone()[0]
     if recent >= TICKETS_PER_HOUR:
@@ -443,10 +398,7 @@ def close_ticket(con, ticket_id):
     return t
 
 
-# ---- Рассылки -----------------------------------------------------------------------------------
-
 def broadcast_targets(con):
-    """Кому отправлять рассылку: всем, кто не заблокировал бота."""
     return [r[0] for r in con.execute('SELECT chat_id FROM users WHERE blocked = 0 ORDER BY id')]
 
 

@@ -1,15 +1,3 @@
-"""Основной бот «Олимпиадного трекера». Управление кнопками, команды нужны только /start и /help.
-
-Запуск:  python bot/prod_bot.py
-
-Настройки в bot/.env:
-  PROD_BOT_TOKEN   токен бота от @BotFather (обязательно)
-  ADMIN_CHAT_IDS   владельцы бота через запятую: числовые ID Telegram. Они всегда админы, снять их
-                   через бота нельзя. Остальных админов владельцы и админы назначают в админ-панели.
-  PROXY_URL        прокси, если api.telegram.org недоступен (socks5://хост:порт)
-  DB_PATH          путь к базе (по умолчанию bot/olimp.db)
-  SEED_TEST        1 — добавлять и показывать в поиске тестовые олимпиады ТЕСТ1–ТЕСТ3 (по умолчанию 0)
-"""
 import asyncio
 import logging
 import os
@@ -20,7 +8,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-os.environ.setdefault('PTB_TIMEDELTA', '1')  # интервалы в telegram как timedelta (без предупреждений)
+os.environ.setdefault('PTB_TIMEDELTA', '1')
 from telegram import (InaccessibleMessage, InlineKeyboardButton as IB, InlineKeyboardMarkup as IM, KeyboardButton,
                       KeyboardButtonRequestUsers, ReplyKeyboardMarkup, Update)
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
@@ -36,24 +24,22 @@ import search
 
 HERE = Path(__file__).resolve().parent
 LOG_PATH = HERE / 'prod_bot.log'
-STATE_PATH = HERE / 'state.pickle'  # фильтры и режимы пользователей переживают перезапуск
+STATE_PATH = HERE / 'state.pickle'
 PAGE = 5
 PICK_PAGE = 6
-NOTIFY_EVERY = 300  # секунд
+NOTIFY_EVERY = 300
 BROADCAST_MAX_LEN = 3500
-SEND_PAUSE = 0.05   # пауза между сообщениями рассылки: Telegram пускает около 30 сообщений в секунду
-REQ_ADD_ADMIN = 1   # request_id кнопки выбора пользователя
+SEND_PAUSE = 0.05
+REQ_ADD_ADMIN = 1
 
 log = logging.getLogger('prod_bot')
 
-# Задаются в init(): так тесты могут подставить свою базу.
 con = None
 DB_PATH = None
 OWNERS = frozenset()
 SHOW_TEST = False
 LIMITER = antispam.Limiter()
 
-# ---- Тексты кнопок -----------------------------------------------------------------------------
 B_FIND, B_MINE, B_CAB = '🔎 Найти олимпиаду', '📋 Мои олимпиады', '📊 Кабинет'
 B_SET, B_HELP, B_ADMIN = '⚙️ Настройки', '❓ Помощь', '🛠 Админ'
 B_SUPPORT, B_CANCEL = '🆘 Поддержка', '✖ Отмена'
@@ -89,7 +75,6 @@ HELP = ('Как пользоваться:\n\n'
 
 
 def init(db_path, owners=(), show_test=False):
-    """Открывает базу, обновляет её и назначает владельцев админами."""
     global con, DB_PATH, OWNERS, SHOW_TEST
     DB_PATH = str(db_path)
     con = logic.connect(DB_PATH)
@@ -105,7 +90,6 @@ def parse_ids(s):
     return [int(x) for x in re.findall(r'-?\d+', s or '')]
 
 
-# ---- Вспомогательное ------------------------------------------------------------------------------
 def index(ctx):
     if 'idx' not in ctx.bot_data:
         ctx.bot_data['idx'] = search.build(con, include_test=SHOW_TEST)
@@ -155,7 +139,6 @@ def user_today(user_id):
 
 
 def upcoming_lines(user_id, limit=3):
-    """Ближайшие сроки по записям: конец регистрации или день олимпиады."""
     today = user_today(user_id)
     lines = []
     for d, kind, e in logic.upcoming(con, user_id, today, limit):
@@ -197,15 +180,13 @@ def clip(s, n=60):
 
 
 async def send(update, ctx, text, kb=None):
-    """Новое сообщение в чат пользователя. Работает и для кнопок под старыми сообщениями."""
     return await ctx.bot.send_message(update.effective_chat.id, text, reply_markup=kb,
                                       disable_web_page_preview=True)
 
 
 async def edit(update, ctx, text, kb=None):
-    """Меняет сообщение с кнопкой. Если его уже нельзя изменить (старое, удалено), шлёт новое."""
     q = update.callback_query
-    if q.message is None or isinstance(q.message, InaccessibleMessage):  # старое сообщение: Telegram его не отдаёт
+    if q.message is None or isinstance(q.message, InaccessibleMessage):
         await send(update, ctx, text, kb)
         return
     try:
@@ -230,19 +211,13 @@ def nav_row(prefix, page, total, size):
 
 
 def numbers(text):
-    """Числа из текста: «45», «45,5», «45/60». Слишком длинные числа не принимаются."""
     found = re.findall(r'\d+(?:[.,]\d+)?', text[:200])
     if any(len(x) > 12 for x in found):
         raise logic.UserError('Слишком большое число.')
     return [float(x.replace(',', '.')) for x in found]
 
 
-# ---- Поиск ----------------------------------------------------------------------------------------
-# Выбор фильтра (кнопкой или текстом) сразу показывает результаты в одном сообщении.
-# В этом же сообщении есть кнопки ✖, чтобы убрать любой фильтр, поэтому тупиков нет.
-
 def chosen(ctx):
-    """Выбранные фильтры: [(dim, подпись)]. dim = 'q' для набранных слов."""
     idx, f = index(ctx), flt(ctx)
     out = [(d, f'{DIM_ICON[d]} {short_name(idx.label(d, getattr(f, d)))}')
            for d in search.DIMS if getattr(f, d) is not None]
@@ -252,7 +227,6 @@ def chosen(ctx):
 
 
 def results_view(ctx, page=0, note=''):
-    """Сводка фильтров, результаты и кнопки «убрать фильтр»: всё в одном сообщении."""
     idx, f = index(ctx), flt(ctx)
     res = search.search(idx, f)
     pages = max(1, -(-len(res) // PAGE))
@@ -285,7 +259,6 @@ async def send_results(message, ctx, note=''):
 
 
 async def open_search(message, ctx):
-    """Кнопка «Найти олимпиаду»: клавиатура фильтров и, если фильтры уже есть, результаты."""
     if not flt(ctx).active():
         await message.reply_text(SEARCH_INTRO, reply_markup=search_kb())
         return
@@ -315,14 +288,12 @@ def pick_prompt(dim, n):
 
 
 async def ask_dim(message, ctx, dim):
-    """Кнопка фильтра: сразу список вариантов, набрать название тоже можно."""
     ctx.user_data['mode'] = ('pick', dim)
     kb, n = pick_markup(ctx, dim, 0)
     await message.reply_text(pick_prompt(dim, n), reply_markup=kb)
 
 
 def set_filter(ctx, user_id, dim, value):
-    """Ставит или убирает фильтр. Набранные слова сбрасываются: фильтр их заменяет."""
     f = flt(ctx)
     if dim == 'q':
         f = f.with_('q', '')
@@ -335,10 +306,9 @@ def set_filter(ctx, user_id, dim, value):
 
 
 async def handle_free_text(message, ctx, user_id, text, prefer=None):
-    """Текст вне ввода цели и результата: понять, что имелось в виду, и сразу показать результат."""
     idx = index(ctx)
     text = text[:60]
-    if prefer:  # пользователь нажал кнопку фильтра и пишет название
+    if prefer:
         hits = search.match_options(search.facet(idx, flt(ctx), prefer), text)
         if len(hits) == 1:
             set_filter(ctx, user_id, prefer, hits[0][0])
@@ -431,7 +401,6 @@ def card(ctx, user_id, o_id):
     return '\n'.join(lines), IM(kb)
 
 
-# ---- Мои олимпиады --------------------------------------------------------------------------------
 def mine_view(user_id):
     rows = logic.my_entries(con, user_id)
     if not rows:
@@ -439,7 +408,7 @@ def mine_view(user_id):
     soon = upcoming_lines(user_id)
     head = (['📅 Ближайшее:'] + soon + [''] if soon else []) + ['Ваши олимпиады. ⏳ ждёт, ✅ написана, ⏸ пропущена.']
     kb = []
-    for e in rows[:90]:  # у клавиатуры есть предел; столько записей у одного человека не бывает
+    for e in rows[:90]:
         when = e['start_date'] or e['reg_end']
         label = f"{STATUS_ICON[e['status']]} {short_name(e['olympiad'])}"
         if when:
@@ -503,7 +472,6 @@ async def handle_result_text(message, ctx, user_id, uo_id, text):
     await message.reply_text(f'Результат сохранён. Очки: +{total} 🎉\n\n{t}', reply_markup=kb)
 
 
-# ---- Кабинет и настройки --------------------------------------------------------------------------
 def cabinet_text(user_id):
     s = logic.stats(con, user_id)
     lines = ['📊 Ваш кабинет', f"🏅 Очки: {s['points']}",
@@ -529,7 +497,6 @@ def settings_view(user_id):
             f"Напоминания: {'включены' if u['notify'] else 'выключены'}"), IM(rows)
 
 
-# ---- Поддержка ------------------------------------------------------------------------------------
 SUPPORT_PROMPT = ('🆘 Поддержка\nОпишите одним сообщением, что случилось: что нажимали и что пошло не так. '
                   'Сообщение получат администраторы, ответ придёт сюда.')
 
@@ -545,7 +512,6 @@ def ticket_admin_kb(ticket_id):
 
 
 async def notify_admins(ctx, text, kb=None, skip_user_id=None):
-    """Сообщение всем админам. Ошибки доставки одному админу не мешают остальным."""
     for a in logic.admins(con):
         if a['id'] == skip_user_id:
             continue
@@ -581,7 +547,6 @@ async def handle_answer_text(message, ctx, user_id, ticket_id, text):
                         skip_user_id=user_id)
 
 
-# ---- Админ ----------------------------------------------------------------------------------------
 ADMIN_PAGES = {'db': '📦 База', 'us': '👥 Пользователи', 'top': '🔥 Популярное', 'pt': '🏅 Очки',
                'nt': '🔔 Уведомления', 'err': '🪵 Ошибки', 'tk': '🆘 Заявки', 'adm': '👑 Админы',
                'bc': '📣 Рассылка'}
@@ -658,7 +623,6 @@ async def handle_add_admin_text(message, ctx, user_id, text):
 
 
 async def on_users_shared(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """Админ выбрал пользователя кнопкой «Выбрать пользователя»."""
     user_id = uid(update)
     m = update.message
     try:
@@ -703,11 +667,6 @@ UNREACHABLE = ('chat not found', 'user not found', 'user is deactivated', 'bot w
 
 
 async def deliver(bot, chat_id, text, kb=None):
-    """Отправка с повтором при ограничении частоты и обрыве сети. Возвращает True, если доставлено.
-
-    Если пользователь заблокировал бота или ни разу его не открывал, помечает его blocked: рассылки
-    и напоминания его пропускают, пока он снова не напишет боту.
-    """
     for attempt in range(3):
         try:
             await bot.send_message(chat_id, text, reply_markup=kb, disable_web_page_preview=True)
@@ -749,13 +708,11 @@ async def run_broadcast(bot, bot_data, admin_chat, admin_id, text):
         bot_data.pop('broadcasting', None)
 
 
-# ---- Обработчики ----------------------------------------------------------------------------------
 async def guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """Перед всеми обработчиками: только личные чаты и не чаще лимита antispam."""
     chat = update.effective_chat
     if chat is None or chat.type != 'private':
         raise ApplicationHandlerStop
-    if update.my_chat_member:  # блокировка и разблокировка бота: не запрос пользователя
+    if update.my_chat_member:
         return
     user = update.effective_user
     decision, wait = LIMITER.hit(user.id if user else chat.id)
@@ -775,7 +732,6 @@ async def guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_member(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """Пользователь заблокировал или разблокировал бота."""
     m = update.my_chat_member
     if m.new_chat_member.status in ('kicked', 'left'):
         logic.mark_blocked(con, m.chat.id)
@@ -821,7 +777,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             ctx.user_data['f'] = search.Filters()
             ctx.user_data['mode'] = None
             await m.reply_text('♻️ Фильтры сброшены.\n\n' + SEARCH_INTRO, reply_markup=search_kb())
-        elif t.startswith(B_SHOW):  # старая кнопка «Показать (N)» тоже работает
+        elif t.startswith(B_SHOW):
             ctx.user_data['mode'] = None
             await send_results(m, ctx)
         elif t == B_MINE:
@@ -854,7 +810,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await handle_add_admin_text(m, ctx, user_id, t)
         elif mode and mode[0] in TEXT_MODES:
             await TEXT_MODES[mode[0]](m, ctx, user_id, mode[1], t)
-        else:  # любой другой текст: бот сам понимает, что это (факультет, предмет, олимпиада)
+        else:
             await handle_free_text(m, ctx, user_id, t, mode[1] if mode and mode[0] == 'pick' else None)
     except logic.UserError as e:
         await m.reply_text(str(e))
@@ -873,12 +829,10 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     except logic.UserError as e:
         await send(update, ctx, str(e))
     except (IndexError, ValueError) as e:
-        # Подделанная или очень старая кнопка с неверными данными: не ошибка бота.
         log.warning('Непонятная кнопка %r от %s: %r', q.data, update.effective_chat.id, e)
         await send(update, ctx, 'Эта кнопка устарела. Нажмите /start.')
 
 
-# Каждая кнопка: (update, ctx, user_id, аргументы из callback_data).
 async def b_pick_list(update, ctx, user_id, a):
     dim, page = a[0], int(a[1])
     if dim not in search.DIMS:
@@ -889,7 +843,6 @@ async def b_pick_list(update, ctx, user_id, a):
 
 
 async def b_pick(update, ctx, user_id, a):
-    """Выбор значения или ✖: результаты сразу в этом же сообщении."""
     dim, key = a[0], ':'.join(a[1:])
     if dim not in search.DIMS + ('q',):
         raise ValueError(dim)
@@ -928,7 +881,6 @@ async def b_register(update, ctx, user_id, a):
 
 
 async def b_unreg_ask(update, ctx, user_id, a):
-    """a[1] == 'c': спросили из карточки олимпиады, туда и вернёмся."""
     e = logic.entry(con, user_id, int(a[0]))
     from_card = len(a) > 1 and a[1] == 'c'
     back = f"o:{e['olympiad_id']}" if from_card else f'e:{e["id"]}'
@@ -961,7 +913,7 @@ async def b_entry(update, ctx, user_id, a):
 async def b_goal(update, ctx, user_id, a):
     uo_id = int(a[0])
     if a[1] == '?':
-        logic.entry(con, user_id, uo_id)  # своя ли запись
+        logic.entry(con, user_id, uo_id)
         kb = IM([[IB(f'{p} %', callback_data=f'g:{uo_id}:{p}') for p in (30, 50, 70, 90)],
                  [IB('Своя цель', callback_data=f'g:{uo_id}:x')], [IB('« Назад', callback_data=f'e:{uo_id}')]])
         await edit(update, ctx, 'Какой результат хотите получить (в процентах от максимума)?', kb)
@@ -1139,12 +1091,11 @@ BUTTONS = {'pl': b_pick_list, 'pk': b_pick, 'rst': b_reset, 'rs': b_results, 'o'
 
 async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
     err = ctx.error
-    if isinstance(err, Forbidden):  # пользователь заблокировал бота, пока мы отвечали
+    if isinstance(err, Forbidden):
         if isinstance(update, Update) and update.effective_chat:
             logic.mark_blocked(con, update.effective_chat.id)
         return
     if isinstance(err, NetworkError) and not isinstance(err, BadRequest):
-        # Обрыв связи с Telegram или прокси: библиотека повторит сама. Это не ошибка бота.
         log.warning('Сеть: %s', err)
         return
     log.error('Ошибка обработчика', exc_info=err)
@@ -1158,7 +1109,7 @@ async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def send_reminders(ctx: ContextTypes.DEFAULT_TYPE):
-    ctx.bot_data.pop('idx', None)  # данные олимпиад могли обновиться
+    ctx.bot_data.pop('idx', None)
     LIMITER.prune()
     for n in notify.due(con, include_test=SHOW_TEST):
         if await deliver(ctx.bot, n['chat_id'], n['text']):
@@ -1171,7 +1122,7 @@ def setup_logging():
     logging.basicConfig(format='%(asctime)s %(levelname)s %(message)s', level=logging.INFO,
                         handlers=[logging.StreamHandler(), fh])
     logging.getLogger('httpx').setLevel(logging.WARNING)
-    logging.getLogger('apscheduler').setLevel(logging.WARNING)  # не писать в лог каждый запуск напоминаний
+    logging.getLogger('apscheduler').setLevel(logging.WARNING)
 
 
 def build_app(token, proxy=None, persistence=True):
@@ -1185,7 +1136,6 @@ def build_app(token, proxy=None, persistence=True):
     private = filters.ChatType.PRIVATE
     app.add_handler(TypeHandler(Update, guard), group=-1)
     app.add_handler(ChatMemberHandler(on_member, ChatMemberHandler.MY_CHAT_MEMBER))
-    # Только новые сообщения: правка старого сообщения не должна запускать действие ещё раз.
     new = filters.UpdateType.MESSAGE
     app.add_handler(CommandHandler('start', cmd_start, filters=private & new))
     app.add_handler(CommandHandler('help', cmd_help, filters=private & new))

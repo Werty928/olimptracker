@@ -1,7 +1,3 @@
-"""Сценарии пользователя и админа через обработчики prod_bot без Telegram (на копии базы).
-
-Запуск:  python -m unittest test_handlers   (из папки bot)
-"""
 import asyncio
 import os
 import sqlite3
@@ -13,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault('PTB_TIMEDELTA', '1')
-from telegram import InaccessibleMessage  # noqa: E402
+from telegram import InaccessibleMessage
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 from telegram.ext import ApplicationHandlerStop
 
@@ -22,7 +18,7 @@ import logic
 import prod_bot as pb
 
 HERE = Path(__file__).resolve().parent
-TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # на Windows открытая база мешает удалению
+TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 OWNER = 900001
 
 
@@ -35,7 +31,7 @@ def setUpModule():
     dst.close()
     pb.LOG_PATH = Path(TMP.name) / 'test.log'
     pb.init(path, owners=[OWNER], show_test=True)
-    pb.con.execute('DELETE FROM users WHERE chat_id <> ?', (OWNER,))  # без настоящих пользователей
+    pb.con.execute('DELETE FROM users WHERE chat_id <> ?', (OWNER,))
     pb.con.commit()
 
 
@@ -89,7 +85,6 @@ class Case(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         pb.LIMITER = antispam.Limiter()
-        # «Сегодня» для бота: 1 ноября 2026, все тестовые олимпиады впереди.
         self._today = patch.object(pb, 'user_today', lambda user_id: date(2026, 11, 1))
         self._today.start()
 
@@ -169,9 +164,9 @@ class Flow(Case):
                             '(SELECT id FROM users WHERE chat_id = ?)', (sid, chat)).fetchone()[0]
         await self.press(c, f'r:{uo}', chat)
         self.assertIn('уточняется', sent_texts(c)[-1])
-        r = await self.say(c, '45', chat)  # без максимума нельзя
+        r = await self.say(c, '45', chat)
         self.assertIn('45/60', last_text(r))
-        r = await self.say(c, '1' * 40 + '/1', chat)  # огромное число
+        r = await self.say(c, '1' * 40 + '/1', chat)
         self.assertIn('большое', last_text(r))
         r = await self.say(c, '45/60', chat)
         self.assertIn('Результат: 45/60 (75 %)', last_text(r))
@@ -201,7 +196,7 @@ class Flow(Case):
             self.assertIn('уже прошёл', q.edit_message_text.call_args.args[0])
             self.assertFalse(any('Записаться' in b.text
                                  for b in buttons(q.edit_message_text.call_args.kwargs['reply_markup'])))
-            await self.press(c, f"reg:{stage_of('ТЕСТ1')}", chat)  # старая кнопка
+            await self.press(c, f"reg:{stage_of('ТЕСТ1')}", chat)
             self.assertIn('уже прошёл', sent_texts(c)[-1])
 
     async def test_typed_faculty_search(self):
@@ -258,7 +253,7 @@ class Flow(Case):
         self.assertIn('Владивосток', q.edit_message_text.call_args.args[0])
         q = await self.press(c, 'nt:0', chat)
         self.assertIn('выключены', q.edit_message_text.call_args.args[0])
-        await self.press(c, 'tz:Etc/GMT+12', chat)  # не из списка: не принимаем
+        await self.press(c, 'tz:Etc/GMT+12', chat)
         self.assertIn('устарела', sent_texts(c)[-1])
 
     async def test_cancel_leaves_mode(self):
@@ -272,7 +267,7 @@ class Flow(Case):
         self.assertEqual(c.user_data['mode'], ('result', uo))
         await self.press(c, 'cx', chat)
         self.assertIsNone(c.user_data['mode'])
-        r = await self.say(c, 'физика', chat)  # теперь это поиск, а не результат
+        r = await self.say(c, 'физика', chat)
         self.assertIn('Физика', last_text(r))
 
 
@@ -283,10 +278,10 @@ class Robustness(Case):
         await self.start(c, chat)
         for data in ('zzz', 'o:abc', 'o:999999', 'e:1', 'reg:', 'pk:evil:1', 'pl:subj', 'ad:db', 'ad:nope',
                      'g:1', 'ar:1:y', 'ay:5', 'ta:1', 'tc:1', 'bcy', '', 'rs:-5', 'rs:99999', 'tz:'):
-            await self.press(c, data, chat)  # не падает
+            await self.press(c, data, chat)
         texts = sent_texts(c)
         self.assertTrue(texts)
-        self.assertFalse(logic.is_admin(pb.con, logic.ensure_user(pb.con, 5)))  # ay:5 не сработал
+        self.assertFalse(logic.is_admin(pb.con, logic.ensure_user(pb.con, 5)))
         self.assertFalse(any('База данных' in t for t in texts))
 
     async def test_foreign_entry_buttons(self):
@@ -355,7 +350,6 @@ class Antispam(Case):
         self.assertEqual(passed, 5)
         self.assertEqual(len(sent_texts(c)), 1)
         self.assertIn('Подождите', sent_texts(c)[0])
-        # Другой пользователь в это время работает как обычно.
         await pb.guard(text_update(777031, 'привет'), c)
 
     async def test_groups_ignored(self):
@@ -382,7 +376,6 @@ class Support(Case):
         self.assertIn('@pupil', sent_texts(c)[-1])
         ticket_id = pb.con.execute('SELECT max(id) FROM tickets').fetchone()[0]
 
-        # Обычный пользователь не может ответить на заявку.
         c3 = ctx()
         await self.press(c3, f'ta:{ticket_id}', chat)
         self.assertNotIn('mode', {k for k, v in c3.user_data.items() if v})
@@ -396,7 +389,7 @@ class Support(Case):
         to_user = [cl for cl in calls if cl.args[0] == chat]
         self.assertEqual(len(to_user), 1)
         self.assertIn('Уже починили', to_user[0].args[1])
-        self.assertTrue(any(cl.args[0] == second_admin for cl in calls))  # второй админ видит ответ
+        self.assertTrue(any(cl.args[0] == second_admin for cl in calls))
         self.assertEqual(logic.ticket(pb.con, ticket_id)['status'], 'answered')
 
     async def test_ticket_spam_limited(self):
@@ -441,7 +434,6 @@ class Admin(Case):
         self.assertTrue(logic.is_admin(pb.con, tid))
         self.assertTrue(any(call.args[0] == target for call in c.bot.send_message.call_args_list))
 
-        # Новый админ не может снять владельца, а владелец может снять его.
         h = ctx()
         owner_id = logic.ensure_user(pb.con, OWNER)
         await self.press(h, f'ar:{owner_id}:y', target)
@@ -462,7 +454,6 @@ class Admin(Case):
         await pb.on_users_shared(u, c)
         self.assertIn('Маша', last_text(m.reply_text))
         self.assertIn('ay:777051', str(m.reply_text.call_args))
-        # Не админ так назначить не может.
         u.effective_chat.id = u.effective_user.id = 777052
         m.reply_text.reset_mock()
         await pb.on_users_shared(u, ctx())
@@ -479,7 +470,6 @@ class Admin(Case):
         self.assertIn('Так увидят', last_text(r))
         yes = next(b for b in buttons(r.call_args.kwargs['reply_markup']) if 'Отправить' in b.text)
 
-        # 777061 заблокировал бота, но мы об этом ещё не знаем.
         async def fake_send(chat_id, text, **kw):
             if chat_id == 777061:
                 raise Forbidden('bot was blocked by the user')
@@ -494,15 +484,14 @@ class Admin(Case):
         self.assertFalse(bot_data.get('broadcasting'))
         to = [call.args[0] for call in c.bot.send_message.call_args_list]
         self.assertIn(777060, to)
-        self.assertNotIn(777062, to)  # заблокированным не шлём
+        self.assertNotIn(777062, to)
         self.assertEqual(pb.con.execute('SELECT blocked FROM users WHERE chat_id = 777061').fetchone()[0], 1)
         self.assertIn('Рассылка закончена', c.bot.send_message.call_args_list[-1].args[1])
         self.assertEqual(pb.con.execute('SELECT text FROM broadcasts ORDER BY id DESC').fetchone()[0],
                          'Завтра обновление базы')
-        # Повторное нажатие старой кнопки ничего не рассылает.
         n = len(c.bot.send_message.call_args_list)
         await self.press(c, yes.callback_data, OWNER)
-        self.assertEqual(len(c.bot.send_message.call_args_list), n + 1)  # только сообщение об ошибке
+        self.assertEqual(len(c.bot.send_message.call_args_list), n + 1)
 
     async def test_deliver_retries_on_flood_limit(self):
         bot = AsyncMock()

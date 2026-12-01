@@ -1,4 +1,3 @@
-"""Статистика для админа: текстовые отчёты по базе и пользователям."""
 import os
 from pathlib import Path
 
@@ -102,11 +101,10 @@ def notifications(con):
 
 
 def errors(log_path, n=8):
-    """Последние ошибки бота. Сетевые сбои пишутся как WARNING и сюда не попадают."""
     p = Path(log_path)
     if not p.exists():
         return '🪵 Лог пока пуст.'
-    with p.open('rb') as fh:  # читаем только хвост: лог может быть большим
+    with p.open('rb') as fh:
         fh.seek(max(0, p.stat().st_size - 512_000))
         text = fh.read().decode('utf-8', errors='replace')
     lines = [ln for ln in text.splitlines() if ' ERROR ' in ln or ' CRITICAL ' in ln]

@@ -1,9 +1,3 @@
-"""Миграции базы. Номер версии схемы хранится в PRAGMA user_version.
-
-Новая база создаётся сразу по db/schema.sql и получает версию LATEST. Старая база проходит
-миграции по порядку, начиная со своей версии. Меняя схему, поправьте schema.sql и добавьте сюда
-миграцию со следующим номером: тест test_logic.MigrationTest проверяет, что обе схемы совпадают.
-"""
 from pathlib import Path
 
 DB_DIR = Path(__file__).resolve().parent.parent / 'db'
@@ -15,7 +9,6 @@ def _cols(con, table):
 
 
 def _v1(con):
-    """Поля и таблицы, которые раньше добавлялись без номера версии. Каждый шаг проверяет, нужен ли он."""
     users = _cols(con, 'users')
     if 'is_admin' not in users:
         con.execute('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))')
@@ -38,8 +31,6 @@ def _v1(con):
     con.commit()
 
 
-# Версия 2: максимальный балл есть у каждого этапа (условный 100, пока не уточнён), участник хранит
-# свой максимум отдельно; админы задаются в .env; блокировка бота пользователем; поддержка и рассылки.
 _V2 = """
 BEGIN;
 DROP TRIGGER IF EXISTS users_first_is_admin;
@@ -209,7 +200,6 @@ def version(con):
 
 
 def migrate(con):
-    """Приводит базу к последней версии. Повторный вызов ничего не делает."""
     v = version(con)
     if v > LATEST:
         raise RuntimeError(f'База версии {v} новее, чем знает бот ({LATEST}). Обновите код бота.')
@@ -218,5 +208,4 @@ def migrate(con):
 
 
 def seed_test(con):
-    """Тестовые олимпиады ТЕСТ1–ТЕСТ3 (скрипт идемпотентный)."""
     con.executescript((DB_DIR / 'seed_test.sql').read_text(encoding='utf-8'))

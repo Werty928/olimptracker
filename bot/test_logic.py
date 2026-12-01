@@ -1,7 +1,3 @@
-"""Логика бота на настоящей базе (новой, из schema.sql и seed_msu.sql), без Telegram.
-
-Запуск:  python -m unittest test_logic   (из папки bot)
-"""
 import shutil
 import sqlite3
 import tempfile
@@ -15,7 +11,7 @@ import migrate
 
 HERE = Path(__file__).resolve().parent
 DB = HERE.parent / 'db'
-FAR_PAST = date(2026, 1, 1)  # «сегодня», при котором все этапы сида ещё впереди
+FAR_PAST = date(2026, 1, 1)
 
 
 class Base(unittest.TestCase):
@@ -53,13 +49,12 @@ class Scenario(Base):
                 logic.set_goal(c, self.u, uo, bad)
         logic.set_goal(c, self.u, uo, 70)
 
-        # Максимум этапа уточняется: без своего максимума результат не принимается.
         with self.assertRaises(logic.UserError):
             logic.record_result(c, self.u, uo, 72)
         self.assertEqual(logic.record_result(c, self.u, uo, 72, 100),
                          [('participation', 5), ('goal_achieved', 30)])
         with self.assertRaises(logic.UserError):
-            logic.record_result(c, self.u, uo, 80, 100)  # повторно нельзя
+            logic.record_result(c, self.u, uo, 80, 100)
 
         logic.mark_advanced(c, self.u, uo)
         with self.assertRaises(logic.UserError):
@@ -67,11 +62,11 @@ class Scenario(Base):
         mine = logic.my_olympiads(c, self.u)
         self.assertEqual([m['stage'] for m in mine], ['Отборочный этап', 'Заключительный этап'])
         logic.record_result(c, self.u, mine[1]['id'], 10, 100)
-        with self.assertRaises(logic.UserError):  # у заключительного этапа нет следующего
+        with self.assertRaises(logic.UserError):
             logic.mark_advanced(c, self.u, mine[1]['id'])
 
         s = logic.stats(c, self.u)
-        self.assertEqual(s['points'], 60)  # 5 + 30 + 20 + 5
+        self.assertEqual(s['points'], 60)
         self.assertEqual((s['goals_hit'], s['goals_set'], s['accurate']), (1, 1, 1))
 
     def test_goal_missed_and_skip(self):
@@ -104,7 +99,6 @@ class Scenario(Base):
 
 
 class MaxScore(Base):
-    """Максимальный балл: у этапа всегда есть, участники общий максимум не меняют."""
 
     def test_every_stage_has_max(self):
         self.assertEqual(self.con.execute('SELECT count(*) FROM stages WHERE max_score IS NULL').fetchone()[0], 0)
@@ -113,10 +107,9 @@ class MaxScore(Base):
     def test_user_max_does_not_change_stage(self):
         sid = self.stage()
         uo = self.reg(sid)
-        logic.record_result(self.con, self.u, uo, 1, 1)  # «вредный» ввод 1/1
+        logic.record_result(self.con, self.u, uo, 1, 1)
         self.assertEqual(self.con.execute('SELECT max_score, max_score_final FROM stages WHERE id = ?',
                                           (sid,)).fetchone()[:], (100.0, 0))
-        # Другой участник того же этапа вводит свой результат как обычно.
         other = logic.ensure_user(self.con, 555)
         logic.register(self.con, other, sid, FAR_PAST)
         uo2 = self.con.execute('SELECT id FROM user_olympiads WHERE user_id = ?', (other,)).fetchone()[0]
@@ -132,7 +125,7 @@ class MaxScore(Base):
         uo = self.reg(sid)
         with self.assertRaises(logic.UserError):
             logic.record_result(self.con, self.u, uo, 61)
-        logic.record_result(self.con, self.u, uo, 30, 1000)  # чужой максимум не принимается
+        logic.record_result(self.con, self.u, uo, 30, 1000)
         r = logic.my_olympiads(self.con, self.u)[0]
         self.assertEqual((r['max_score'], r['result_percent']), (60.0, 50.0))
         self.assertIsNone(self.con.execute('SELECT max_score FROM user_olympiads WHERE id = ?', (uo,)).fetchone()[0])
@@ -161,7 +154,7 @@ class Stages(Base):
                                            date(2030, 1, 1)), 'open')
         stages = [s | {'id': 1}, {'id': 2, 'reg_end': None, 'start_date': '2027-02-01', 'end_date': None}]
         self.assertEqual(logic.target_stage(stages, date(2026, 12, 1))['id'], 2)
-        self.assertEqual(logic.target_stage(stages, date(2027, 3, 1))['id'], 2)  # всё прошло: последний
+        self.assertEqual(logic.target_stage(stages, date(2027, 3, 1))['id'], 2)
 
     def test_cannot_register_past_stage(self):
         sid = self.stage()
@@ -178,7 +171,7 @@ class Admins(Base):
     def test_owners_and_grant_revoke(self):
         logic.sync_owners(self.con, [12345])
         self.assertTrue(logic.is_admin(self.con, self.u))
-        with self.assertRaises(logic.UserError):  # владельца снять нельзя
+        with self.assertRaises(logic.UserError):
             logic.revoke_admin(self.con, self.u, {12345})
         row, was = logic.grant_admin(self.con, 777)
         self.assertFalse(was)
@@ -192,7 +185,7 @@ class Admins(Base):
     def test_find_user(self):
         self.assertEqual(logic.find_user(self.con, '@KID')['id'], self.u)
         self.assertEqual(logic.find_user(self.con, '12345')['id'], self.u)
-        self.assertEqual(logic.find_user(self.con, '4242')['chat_id'], 4242)  # ещё не писал боту
+        self.assertEqual(logic.find_user(self.con, '4242')['chat_id'], 4242)
         for bad in ('@nobody_here', "x' OR 1=1 --", 'drop table', '@a'):
             with self.assertRaises(logic.UserError):
                 logic.find_user(self.con, bad)
@@ -227,7 +220,6 @@ class Tickets(Base):
             logic.create_ticket(self.con, self.u, 'ещё баг')
         with self.assertRaises(logic.UserError):
             logic.check_ticket_quota(self.con, self.u)
-        # Через час лимит в час снимается, но открытых заявок не больше TICKETS_OPEN_MAX.
         self.con.execute("UPDATE tickets SET created_at = datetime('now', '-2 hours')")
         for i in range(logic.TICKETS_OPEN_MAX - logic.TICKETS_PER_HOUR):
             logic.create_ticket(self.con, self.u, f'ещё {i}')
@@ -243,13 +235,13 @@ class Antispam(unittest.TestCase):
         self.assertEqual([lim.hit('u')[0] for _ in range(3)], ['ok'] * 3)
         self.assertEqual(lim.hit('u'), ('warn', 10))
         self.assertEqual(lim.hit('u')[0], 'drop')
-        self.assertEqual(lim.hit('other')[0], 'ok')  # другие пользователи не страдают
+        self.assertEqual(lim.hit('other')[0], 'ok')
         now[0] = 11
-        self.assertEqual(lim.hit('u')[0], 'ok')  # жетоны восполнились за паузу
+        self.assertEqual(lim.hit('u')[0], 'ok')
         for _ in range(5):
             r = lim.hit('u')
         self.assertEqual(r[0], 'drop')
-        self.assertEqual(lim.state['u'].muted_until, 11 + 60)  # второй флуд: пауза длиннее
+        self.assertEqual(lim.state['u'].muted_until, 11 + 60)
         now[0] = 1000
         lim.prune()
         self.assertNotIn('u', lim.state)
@@ -257,13 +249,12 @@ class Antispam(unittest.TestCase):
     def test_normal_use_never_limited(self):
         now = [0.0]
         lim = antispam.Limiter(clock=lambda: now[0])
-        for _ in range(300):  # нажатие раз в полторы секунды — пять минут подряд
+        for _ in range(300):
             self.assertEqual(lim.hit('u')[0], 'ok')
             now[0] += 1.5
 
 
 class MigrationTest(unittest.TestCase):
-    """База версии 0 (до 17.11.2026) после миграций совпадает с новой базой из schema.sql."""
 
     def schema(self, con):
         def norm(sql):
@@ -280,7 +271,7 @@ class MigrationTest(unittest.TestCase):
             old = sqlite3.connect(Path(d) / 'old.db')
             old.executescript((DB / 'schema_v0.sql').read_text(encoding='utf-8'))
             old.executescript((DB / 'seed_msu.sql').read_text(encoding='utf-8'))
-            old.execute('INSERT INTO users (chat_id) VALUES (1)')  # старый триггер сделает его админом
+            old.execute('INSERT INTO users (chat_id) VALUES (1)')
             old.execute("UPDATE stages SET max_score = 40 WHERE id = 1")
             old.commit()
             old.close()
@@ -297,17 +288,15 @@ class MigrationTest(unittest.TestCase):
                     if k[0] == key:
                         self.assertEqual(a[k], b[k], k)
 
-            # Данные: настоящий максимум остался настоящим, пустые стали условными.
             self.assertEqual(con.execute('SELECT max_score, max_score_final FROM stages WHERE id = 1').fetchone()[:],
                              (40.0, 1))
             self.assertEqual(con.execute('SELECT count(*) FROM stages WHERE max_score IS NULL').fetchone()[0], 0)
-            # Старый админ сохранился, а новый первый пользователь админом больше не становится.
             self.assertEqual(con.execute('SELECT is_admin FROM users WHERE chat_id = 1').fetchone()[0], 1)
             con.execute('DELETE FROM users')
             logic.ensure_user(con, 2)
             self.assertEqual(con.execute('SELECT is_admin FROM users WHERE chat_id = 2').fetchone()[0], 0)
 
-            migrate.migrate(con)  # повторно ничего не делает
+            migrate.migrate(con)
             con.close()
             fresh.close()
 

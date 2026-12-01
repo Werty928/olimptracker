@@ -1,7 +1,3 @@
-"""Проверки основного бота без Telegram: поиск, отписка, напоминания, миграция, админ-отчёты.
-
-Запуск:  python bot/test_prod.py
-"""
 import sqlite3
 import tempfile
 import unittest
@@ -18,7 +14,6 @@ REAL_DB = Path(__file__).resolve().parent / 'olimp.db'
 
 
 def copy_db(src, dst):
-    """Копия базы через backup: корректна, даже если бот сейчас пишет в неё (WAL)."""
     a = sqlite3.connect(f'file:{src}?mode=ro', uri=True)
     b = sqlite3.connect(dst)
     a.backup(b)
@@ -30,10 +25,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.path = Path(self.tmp.name) / 't.db'
-        copy_db(REAL_DB, self.path)  # копия: боевую базу тесты не трогают
+        copy_db(REAL_DB, self.path)
         self.con = logic.connect(self.path)
         migrate.seed_test(self.con)
-        # В копии убираем настоящих пользователей, чтобы они не попадали в проверки.
         self.con.execute('DELETE FROM users')
         self.con.commit()
         self.idx = search.build(self.con, include_test=True)
@@ -97,7 +91,6 @@ class Search(Base):
             self.assertTrue(search.facet(idx, search.Filters(), dim))
 
     def test_faculty_groups_across_universities(self):
-        # Тот же факультет в другом вузе склеивается с мехматом МГУ.
         self.con.execute("INSERT INTO universities (name, short_name) VALUES ('ННГУ', 'ННГУ')")
         uid2 = self.con.execute("SELECT id FROM universities WHERE short_name='ННГУ'").fetchone()[0]
         self.con.execute("INSERT INTO faculties (university_id, name) VALUES (?, 'Механико-математический факультет')", (uid2,))
@@ -159,13 +152,11 @@ class Reminders(Base):
     def test_due_sent_once_and_timezone(self):
         sid = self.con.execute("SELECT s.id FROM stages s JOIN olympiads o ON o.id=s.olympiad_id WHERE o.name='ТЕСТ1'").fetchone()[0]
         logic.register(self.con, self.u, sid, date(2026, 11, 1))
-        # 19.11, 21:30 по Москве = 18:30 UTC: накануне.
         got = notify.due(self.con, datetime(2026, 11, 19, 18, 30, tzinfo=timezone.utc))
         self.assertEqual([n['kind'] for n in got], ['eve'])
         self.assertIn('ТЕСТ1', got[0]['text'])
         notify.mark_sent(self.con, got[0]['uo_id'], 'eve')
         self.assertEqual(notify.due(self.con, datetime(2026, 11, 19, 18, 30, tzinfo=timezone.utc)), [])
-        # Владивосток (+10): в 18:30 UTC уже 20.11, 04:30. Для дня ещё рано, для «накануне» уже поздно.
         logic.set_timezone(self.con, self.u, 'Asia/Vladivostok')
         self.assertEqual(notify.due(self.con, datetime(2026, 11, 19, 18, 30, tzinfo=timezone.utc)), [])
         self.assertEqual([n['kind'] for n in notify.due(self.con, datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc))], ['day'])
@@ -176,12 +167,12 @@ class Reminders(Base):
         logic.set_notify(self.con, self.u, False)
         self.assertEqual(notify.due(self.con, datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)), [])
         logic.set_notify(self.con, self.u, True)
-        logic.mark_blocked(self.con, 111)  # заблокировал бота: тоже ничего
+        logic.mark_blocked(self.con, 111)
         self.assertEqual(notify.due(self.con, datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)), [])
         logic.ensure_user(self.con, 111)
         self.assertTrue(notify.due(self.con, datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)))
         self.assertEqual(notify.due(self.con, datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc),
-                                    include_test=False), [])  # по тестовым олимпиадам не напоминаем
+                                    include_test=False), [])
         uo = self.con.execute('SELECT id FROM user_olympiads').fetchone()[0]
         logic.skip(self.con, self.u, uo)
         self.assertEqual(notify.due(self.con, datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)), [])

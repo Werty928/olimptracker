@@ -1,15 +1,9 @@
-"""Гибкий поиск олимпиад: вуз, факультет, предмет и олимпиада выбираются в любом порядке.
-
-Модуль не знает про Telegram. Факультеты разных вузов с одним названием (например, «Механико-
-математический факультет») считаются одним факультетом: они склеиваются по нормализованному названию.
-"""
 import re
 import zlib
 from dataclasses import dataclass
 
 DIMS = ('uni', 'fac', 'subj', 'olymp')
 
-# Разговорные названия факультетов МГУ. Ключи в нижнем регистре.
 ALIASES = {
     'мехмат': 'механико-математический', 'вмк': 'вычислительной математики',
     'физфак': 'физический', 'химфак': 'химический', 'биофак': 'биологический',
@@ -30,7 +24,6 @@ def norm(s):
 
 
 def short(s):
-    """Короткий стабильный ключ для callback_data (лимит Telegram: 64 байта)."""
     return format(zlib.crc32(s.encode('utf-8')) & 0xFFFFFFFF, 'x')
 
 
@@ -44,10 +37,10 @@ def fac_key(name):
 @dataclass(frozen=True)
 class Filters:
     uni: int | None = None
-    fac: str | None = None      # ключ группы факультетов (fac_key)
+    fac: str | None = None
     subj: int | None = None
-    olymp: str | None = None    # название олимпиады без профиля
-    q: str = ''                 # текст, набранный пользователем
+    olymp: str | None = None
+    q: str = ''
 
     def active(self):
         return any((self.uni is not None, self.fac, self.subj is not None, self.olymp, self.q))
@@ -58,9 +51,9 @@ class Filters:
 
 class Index:
     def __init__(self, unis, facs, subjects, olympiads):
-        self.unis = unis              # id -> название
-        self.facs = facs              # ключ -> название для показа
-        self.subjects = subjects      # id -> название
+        self.unis = unis
+        self.facs = facs
+        self.subjects = subjects
         self.olympiads = olympiads
         self.names = sorted({o['name'] for o in olympiads}, key=norm)
 
@@ -77,11 +70,10 @@ class Index:
         return dict(self.values(dim)).get(value, str(value))
 
 
-TEST_SOURCE = 'тестовые данные для демонстрации'  # source_url в db/seed_test.sql
+TEST_SOURCE = 'тестовые данные для демонстрации'
 
 
 def build(con, include_test=False):
-    """Индекс для поиска. Тестовые данные (вуз и олимпиады из seed_test.sql) только по include_test."""
     test_uni = set() if include_test else {
         r[0] for r in con.execute("""SELECT DISTINCT f.university_id FROM olympiad_benefits b
                                      JOIN faculties f ON f.id = b.faculty_id WHERE b.source_url = ?""",
@@ -125,7 +117,6 @@ def _rows(o, f, skip):
 
 
 def _ok(o, f, skip):
-    """Подходит ли олимпиада под фильтры. skip — измерение, которое пока не учитываем."""
     needs_benefit = (f.uni is not None and skip != 'uni') or (f.fac and skip != 'fac')
     if needs_benefit and not _rows(o, f, skip):
         return False
@@ -141,7 +132,6 @@ def _ok(o, f, skip):
 
 
 def search(idx, f):
-    """Олимпиады, подходящие под фильтры. Сначала с БВИ, затем по уровню и названию."""
     out = []
     for o in idx.olympiads:
         if _ok(o, f, None):
@@ -152,10 +142,6 @@ def search(idx, f):
 
 
 def facet(idx, f, dim):
-    """Варианты для одного фильтра с числом олимпиад. Остальные фильтры уже учтены.
-
-    Вариантов с нулём олимпиад нет, поэтому выбрать тупиковое значение нельзя.
-    """
     counts = {}
     for o in idx.olympiads:
         if not _ok(o, f, dim):
@@ -175,7 +161,6 @@ def facet(idx, f, dim):
 
 
 def match_options(options, text):
-    """Варианты, подходящие под набранный текст («мех», «физ», «ВМК»). Лучшие совпадения первыми."""
     toks = []
     for t in norm(text).split():
         toks += norm(ALIASES.get(t, t)).split()
@@ -192,19 +177,6 @@ def match_options(options, text):
 
 
 def guess(idx, f, text):
-    """Что имел в виду пользователь, написав текст вне выбора фильтра.
-
-    1. Текст однозначно называет предмет, факультет, олимпиаду или вуз («физика», «мехмат»): ставим фильтр.
-    2. Слова есть в названиях олимпиад («всерос», «турнир»): ищем по словам.
-    3. Текст подходит под несколько факультетов, предметов и т. п.: предлагаем выбрать.
-    Если с текущими фильтрами ничего нет, пробуем то же без них.
-
-    Возвращает None, если ничего не подошло, иначе (фильтры, dim, варианты, без_прежних):
-      dim задан, варианты None  — фильтр dim поставлен, можно показывать результаты;
-      dim None                  — поиск по словам (фильтры содержат q);
-      варианты заданы           — нужно выбрать значение dim из вариантов (как у facet);
-      без_прежних               — прежние фильтры пришлось отбросить.
-    """
     order = ('subj', 'fac', 'olymp', 'uni')
     bases = [f.with_('q', '')]
     if bases[0].active():
@@ -225,7 +197,6 @@ def guess(idx, f, text):
 
 
 def resolve(idx, dim, key):
-    """Значение фильтра по ключу из callback_data."""
     for value, _ in idx.values(dim):
         if (short(value) if dim in ('fac', 'olymp') else str(value)) == key:
             return value
@@ -237,5 +208,4 @@ def key_of(dim, value):
 
 
 def rows_for(o, f):
-    """Льготы олимпиады, подходящие под фильтры вуза и факультета."""
     return _rows(o, f, None)

@@ -1,14 +1,3 @@
-"""Напоминания: что и кому пора отправить. Telegram здесь не используется.
-
-Расписание строится по данным в базе при каждой проверке, поэтому перезапуск бота ничего не теряет.
-Отправленные напоминания записываются в notifications_log и повторно не отправляются.
-
-Для записи со статусом «записан» (в часовом поясе пользователя):
-  reg     в последний день регистрации, с 10:00
-  eve     накануне олимпиады, с 21:00
-  day     в день олимпиады, с 10:00
-  result  после олимпиады (до 7 дней), с 10:00: напоминание ввести результат
-"""
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -35,7 +24,6 @@ def _day(s):
 
 
 def kinds_due(today, hour, reg_end, start, end):
-    """Какие напоминания пора отправить. today и hour: дата и час у пользователя."""
     out = []
     if reg_end == today and hour >= 10:
         out.append('reg')
@@ -49,14 +37,10 @@ def kinds_due(today, hour, reg_end, start, end):
     return out
 
 
-TEST_SOURCE = 'тестовые данные для демонстрации'  # source_url в db/seed_test.sql
+TEST_SOURCE = 'тестовые данные для демонстрации'
 
 
 def due(con, now_utc=None, include_test=True):
-    """Список напоминаний к отправке: dict(chat_id, uo_id, kind, text).
-
-    include_test=False: по тестовым олимпиадам (seed_test.sql) не напоминать.
-    """
     now_utc = now_utc or datetime.now(timezone.utc)
     rows = con.execute("""
         SELECT uo.id AS uo_id, u.chat_id, u.timezone, o.name, sub.name AS subject, s.name AS stage,
